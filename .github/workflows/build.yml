@@ -1,1 +1,92 @@
+name: Build sgm-spike (OBS 27.2.4, Windows x64)
 
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  OBS_VERSION: "27.2.4"
+  QT_VERSION: "5.15.2"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Headers do OBS (tag ${{ env.OBS_VERSION }})
+        shell: pwsh
+        run: |
+          git clone --branch $env:OBS_VERSION --depth 1 https://github.com/obsproject/obs-studio.git "$env:RUNNER_TEMP\obs-src"
+          if (-not (Test-Path "$env:RUNNER_TEMP\obs-src\UI\obs-frontend-api\obs-frontend-api.h")) { throw "Header do frontend nao encontrado na tag $env:OBS_VERSION" }
+
+      - name: Baixar OBS ${{ env.OBS_VERSION }} (para gerar as import libs)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "OBS-Studio-$env:OBS_VERSION-Full-x64.zip"
+          gh release download $env:OBS_VERSION --repo obsproject/obs-studio --pattern $zip --dir "$env:RUNNER_TEMP"
+          if (-not (Test-Path "$env:RUNNER_TEMP\$zip")) { throw "Nao consegui baixar $zip" }
+          Expand-Archive "$env:RUNNER_TEMP\$zip" -DestinationPath "$env:RUNNER_TEMP\obs-bin"
+          if (-not (Test-Path "$env:RUNNER_TEMP\obs-bin\bin\64bit\obs.dll")) { throw "obs.dll nao encontrado no zip" }
+
+      - name: Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2019_64
+          cache: true
+
+      - name: Ambiente MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Gerar obs.lib e obs-frontend-api.lib
+        shell: pwsh
+        run: |
+          ./tools/make-implibs.ps1 -ObsBin "$env:RUNNER_TEMP\obs-bin\bin\64bit" -Out "$PWD\implibs"
+          foreach ($l in "obs", "obs-frontend-api") {
+            if (-not (Test-Path "implibs\$l.lib")) { throw "$l.lib nao foi gerado" }
+          }
+
+      - name: Configurar (CMake)
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DOBS_SRC="$env:RUNNER_TEMP\obs-src" `
+            -DOBS_IMPLIB="$PWD\implibs" `
+            -DCMAKE_PREFIX_PATH="$env:Qt5_DIR"
+
+      - name: Compilar
+        shell: pwsh
+        run: cmake --build build --config Release
+
+      - name: Montar pacote de instalacao
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem build -Recurse -Filter sgm-spike.dll | Select-Object -First 1
+          if (-not $dll) { throw "sgm-spike.dll nao foi gerado" }
+          New-Item -ItemType Directory -Force -Path "dist\obs-plugins\64bit" | Out-Null
+          Copy-Item $dll.FullName "dist\obs-plugins\64bit\sgm-spike.dll"
+          Copy-Item README.md "dist\README.md"
+          Compress-Archive -Path "dist\*" -DestinationPath "sgm-spike-obs$env:OBS_VERSION-win64.zip"
+
+      - name: Enviar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: sgm-spike-obs${{ env.OBS_VERSION }}-win64
+          path: sgm-spike-obs${{ env.OBS_VERSION }}-win64.zip
+
+      - name: Publicar release (somente em tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: sgm-spike-obs${{ env.OBS_VERSION }}-win64.zip
