@@ -1,0 +1,35 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "tests-only",
+      "displayName": "Unit Tests Only (C++17)",
+      "binaryDir": "${sourceDir}/build-tests",
+      "cacheVariables": {
+        "OSGM_BUILD_TESTS_ONLY": "ON"
+      }
+    },
+    {
+      "name": "windows-x64-release",
+      "displayName": "Windows x64 Release (OBS 27.2.4 + Qt 5.15.2)",
+      "generator": "Visual Studio 16 2019",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build-win-x64",
+      "cacheVariables": {
+        "OSGM_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-x64-debug",
+      "displayName": "Windows x64 Debug (OBS 27.2.4 + Qt 5.15.2)",
+      "generator": "Visual Studio 16 2019",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build-win-x64",
+      "cacheVariables": {
+        "OSGM_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ]
+}
