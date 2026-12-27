@@ -1,4 +1,4 @@
-name: Build sgm-spike (OBS 27.2.4, Windows x64)
+name: Build OBS Scene Groups Manager (OBS 27.2.4 / Windows x64)
 
 on:
   push:
@@ -17,76 +17,98 @@ jobs:
   build:
     runs-on: windows-2022
     steps:
-      - name: Checkout
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Headers do OBS (tag ${{ env.OBS_VERSION }})
+      - name: Validate project files
+        shell: pwsh
+        run: |
+          foreach ($path in @("CMakeLists.txt", "src/plugin-main.cpp", "src/scene-groups-dock.cpp", "data/locale/pt-BR.ini")) {
+            if (-not (Test-Path $path)) { throw "Arquivo obrigatório ausente no repositório: $path. Envie o conteúdo do ZIP extraído para a raiz do repositório." }
+          }
+
+      - name: Download OBS source headers
         shell: pwsh
         run: |
           git clone --branch $env:OBS_VERSION --depth 1 https://github.com/obsproject/obs-studio.git "$env:RUNNER_TEMP\obs-src"
-          if (-not (Test-Path "$env:RUNNER_TEMP\obs-src\UI\obs-frontend-api\obs-frontend-api.h")) { throw "Header do frontend nao encontrado na tag $env:OBS_VERSION" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\obs-src\libobs\obs.h")) { throw "Cabeçalhos libobs não encontrados para OBS $env:OBS_VERSION" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\obs-src\UI\obs-frontend-api\obs-frontend-api.h")) { throw "Cabeçalho obs-frontend-api.h não encontrado" }
 
-      - name: Baixar OBS ${{ env.OBS_VERSION }} (para gerar as import libs)
+      - name: Download OBS 27.2.4 Windows runtime
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "OBS-Studio-$env:OBS_VERSION-Full-x64.zip"
-          gh release download $env:OBS_VERSION --repo obsproject/obs-studio --pattern $zip --dir "$env:RUNNER_TEMP"
-          if (-not (Test-Path "$env:RUNNER_TEMP\$zip")) { throw "Nao consegui baixar $zip" }
-          Expand-Archive "$env:RUNNER_TEMP\$zip" -DestinationPath "$env:RUNNER_TEMP\obs-bin"
-          if (-not (Test-Path "$env:RUNNER_TEMP\obs-bin\bin\64bit\obs.dll")) { throw "obs.dll nao encontrado no zip" }
+          $archive = "OBS-Studio-$env:OBS_VERSION-Full-x64.zip"
+          gh release download $env:OBS_VERSION --repo obsproject/obs-studio --pattern $archive --dir "$env:RUNNER_TEMP"
+          $archivePath = Join-Path $env:RUNNER_TEMP $archive
+          if (-not (Test-Path $archivePath)) { throw "Pacote oficial do OBS não encontrado: $archive" }
+          Expand-Archive $archivePath -DestinationPath "$env:RUNNER_TEMP\obs-bin" -Force
+          $obsDll = Get-ChildItem "$env:RUNNER_TEMP\obs-bin" -Recurse -Filter "obs.dll" | Select-Object -First 1
+          $frontendDll = Get-ChildItem "$env:RUNNER_TEMP\obs-bin" -Recurse -Filter "obs-frontend-api.dll" | Select-Object -First 1
+          if (-not $obsDll) { throw "obs.dll não encontrado no pacote oficial" }
+          if (-not $frontendDll) { throw "obs-frontend-api.dll não encontrado no pacote oficial" }
+          "OBS_BIN_DIR=$($obsDll.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OBS_FRONTEND_DLL=$($frontendDll.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Qt ${{ env.QT_VERSION }}
+      - name: Install Qt 5.15.2 (MSVC 2019 x64)
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
           arch: win64_msvc2019_64
           cache: true
 
-      - name: Ambiente MSVC
+      - name: Configure MSVC x64 tools
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Gerar obs.lib e obs-frontend-api.lib
+      - name: Generate OBS import libraries from official DLL exports
         shell: pwsh
         run: |
-          ./tools/make-implibs.ps1 -ObsBin "$env:RUNNER_TEMP\obs-bin\bin\64bit" -Out "$PWD\implibs"
-          foreach ($l in "obs", "obs-frontend-api") {
-            if (-not (Test-Path "implibs\$l.lib")) { throw "$l.lib nao foi gerado" }
-          }
+          ./tools/make-implibs.ps1 -ObsBin "$env:OBS_BIN_DIR" -FrontendDll "$env:OBS_FRONTEND_DLL" -Out "$PWD\implibs"
 
-      - name: Configurar (CMake)
+      - name: Configure CMake
         shell: pwsh
         run: |
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-            -DOBS_SRC="$env:RUNNER_TEMP\obs-src" `
-            -DOBS_IMPLIB="$PWD\implibs" `
-            -DCMAKE_PREFIX_PATH="$env:Qt5_DIR"
+            -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR" `
+            -DLIBOBS_INCLUDE_DIR="$env:RUNNER_TEMP\obs-src\libobs" `
+            -DOBS_FRONTEND_INCLUDE_DIR="$env:RUNNER_TEMP\obs-src\UI\obs-frontend-api" `
+            -DLIBOBS_LIB="$PWD\implibs\obs.lib" `
+            -DOBS_FRONTEND_LIB="$PWD\implibs\obs-frontend-api.lib" `
+            -DOSGM_BUILD_TESTS=ON
 
-      - name: Compilar
+      - name: Build plugin and unit tests
         shell: pwsh
-        run: cmake --build build --config Release
+        run: cmake --build build --config Release --parallel
 
-      - name: Montar pacote de instalacao
+      - name: Run unit tests
+        shell: pwsh
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package installable plugin
         shell: pwsh
         run: |
-          $dll = Get-ChildItem build -Recurse -Filter sgm-spike.dll | Select-Object -First 1
-          if (-not $dll) { throw "sgm-spike.dll nao foi gerado" }
-          New-Item -ItemType Directory -Force -Path "dist\obs-plugins\64bit" | Out-Null
-          Copy-Item $dll.FullName "dist\obs-plugins\64bit\sgm-spike.dll"
-          Copy-Item README.md "dist\README.md"
-          Compress-Archive -Path "dist\*" -DestinationPath "sgm-spike-obs$env:OBS_VERSION-win64.zip"
+          $dll = Get-ChildItem build -Recurse -Filter "obs-scene-groups-manager.dll" | Select-Object -First 1
+          if (-not $dll) { throw "DLL obs-scene-groups-manager.dll não foi gerada" }
+          $stage = "$PWD\dist"
+          New-Item -ItemType Directory -Force -Path "$stage\obs-plugins\64bit" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage\data\obs-plugins\obs-scene-groups-manager\locale" | Out-Null
+          Copy-Item $dll.FullName "$stage\obs-plugins\64bit\obs-scene-groups-manager.dll"
+          Copy-Item "data\locale\*.ini" "$stage\data\obs-plugins\obs-scene-groups-manager\locale\"
+          Copy-Item README.md, LICENSE "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "OBS-Scene-Groups-Manager-1.0.0-OBS-27.2.4-Windows-x64.zip" -Force
 
-      - name: Enviar artefato
+      - name: Upload compiled plugin
         uses: actions/upload-artifact@v4
         with:
-          name: sgm-spike-obs${{ env.OBS_VERSION }}-win64
-          path: sgm-spike-obs${{ env.OBS_VERSION }}-win64.zip
+          name: OBS-Scene-Groups-Manager-1.0.0-OBS-27.2.4-Windows-x64
+          path: OBS-Scene-Groups-Manager-1.0.0-OBS-27.2.4-Windows-x64.zip
+          if-no-files-found: error
 
-      - name: Publicar release (somente em tags v*)
+      - name: Publish GitHub release for version tags
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: sgm-spike-obs${{ env.OBS_VERSION }}-win64.zip
+          files: OBS-Scene-Groups-Manager-1.0.0-OBS-27.2.4-Windows-x64.zip
