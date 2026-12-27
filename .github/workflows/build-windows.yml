@@ -1,0 +1,70 @@
+name: Build Windows Plugin (OBS 27.2.4)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-2019
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout plugin source
+        uses: actions/checkout@v4
+
+      - name: Install Qt 5.15.2 (MSVC 2019 64-bit)
+        uses: jurplel/install-qt-action@v3
+        with:
+          version: '5.15.2'
+          arch: 'win64_msvc2019_64'
+          cached: true
+
+      - name: Download OBS 27.2.4 Windows prebuilt dependencies
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\obs-deps" | Out-Null
+          Invoke-WebRequest -Uri "https://obsproject.com/downloads/dependencies2019.zip" -OutFile "$env:RUNNER_TEMP\obs-deps\dependencies2019.zip"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\obs-deps\dependencies2019.zip" -DestinationPath "$env:RUNNER_TEMP\obs-deps" -Force
+
+      - name: Checkout OBS Studio 27.2.4 source
+        run: |
+          git clone --depth 1 --branch 27.2.4 https://github.com/obsproject/obs-studio.git "$env:RUNNER_TEMP\obs-studio"
+
+      - name: Configure and build libobs + obs-frontend-api (27.2.4)
+        run: |
+          cmake -S "$env:RUNNER_TEMP\obs-studio" -B "$env:RUNNER_TEMP\obs-build" `
+            -G "Visual Studio 16 2019" -A x64 `
+            -DDepsPath="$env:RUNNER_TEMP\obs-deps\win64" `
+            -DQTDIR="$env:Qt5_DIR\..\..\.." `
+            -DCMAKE_PREFIX_PATH="$env:Qt5_DIR" `
+            -DENABLE_SCRIPTING=OFF `
+            -DBUILD_BROWSER=OFF `
+            -DBUILD_VST=OFF `
+            -DDISABLE_PLUGINS=ON `
+            -DBUILD_TESTS=OFF
+          cmake --build "$env:RUNNER_TEMP\obs-build" --config Release --target libobs obs-frontend-api
+
+      - name: Build OBS Scene Groups Manager DLL and run tests
+        run: |
+          .\scripts\build-windows.ps1 `
+            -ObsSourceDir "$env:RUNNER_TEMP\obs-studio" `
+            -ObsBuildDir "$env:RUNNER_TEMP\obs-build" `
+            -Qt5Dir "$env:Qt5_DIR\..\..\.." `
+            -Config Release `
+            -Arch x64
+
+      - name: Package Windows release ZIP
+        run: |
+          .\scripts\package-windows.ps1 -Config Release -Arch x64
+
+      - name: Upload plugin package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-scene-groups-manager-1.0.0-win-x64
+          path: dist/obs-scene-groups-manager-1.0.0-win-x64.zip
+          if-no-files-found: error
