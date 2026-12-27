@@ -66,7 +66,8 @@ jobs:
       - name: Generate OBS import libraries from official DLL exports
         shell: pwsh
         run: |
-          ./tools/make-implibs.ps1 -ObsBin "$env:OBS_BIN_DIR" -FrontendDll "$env:OBS_FRONTEND_DLL" -Out "$PWD\implibs"
+          python -m pip install --disable-pip-version-check pefile
+          python ./tools/make-implibs.py --obs-bin "$env:OBS_BIN_DIR" --frontend-dll "$env:OBS_FRONTEND_DLL" --out "$PWD\\implibs"
 
       - name: Configure CMake
         shell: pwsh
